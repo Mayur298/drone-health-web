@@ -102,8 +102,8 @@ HTML_PAGE = """
                     <input type="text" id="pilot" name="pilot" value="{{ pilot or '' }}" placeholder="Enter pilot name">
                 </div>
                 <div class="field">
-                    <label for="serial">Drone Serial Number</label>
-                    <input type="text" id="serial" name="serial" value="{{ serial or '' }}" placeholder="Enter drone serial number">
+                    <label for="serial">S.No.</label>
+                    <input type="text" id="serial" name="serial" value="{{ serial or '' }}" placeholder="Enter serial number">
                 </div>
                 <div class="field">
                     <label for="logfile">Flight Log (.bin or .ulg)</label>

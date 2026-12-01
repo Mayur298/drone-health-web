@@ -1319,9 +1319,9 @@ def draw_report(fname, rows, info, series):
     summary_parts = [f"{ok} of {len(cards)} areas are fine." + tail]
     meta_parts = []
     if info.get("serial"):
-        meta_parts.append(f"SN {info['serial']}")
+        meta_parts.append(f"S.No. : {info['serial']}")
     if info.get("pilot"):
-        meta_parts.append(f"Pilot {info['pilot']}")
+        meta_parts.append(f"Pilot Name: {info['pilot']}")
     if meta_parts:
         summary_parts.append("   |   ".join(meta_parts))
     fig.text(0.079, 0.894, "   |   ".join(summary_parts),
