@@ -1710,7 +1710,10 @@ def main():
         print(f"{p.name}: {m['drone']}: {v}  ->  {out}")
 
 
-# (main is dispatched at the bottom of this merged file)
+# CLI runs BEFORE the desktop UI imports. Headless servers (Render, etc.) do
+# not ship tkinter, and the command line never needs it.
+if __name__ == "__main__" and len(sys.argv) > 1:
+    sys.exit(main())
 
 # ---- desktop UI imports ---------------------------------------------------
 import tkinter as tk
@@ -2732,6 +2735,4 @@ def _run_gui():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        sys.exit(main())       # CLI: .bin/.ulg file or folder of logs
-    _run_gui()                 # GUI: no arguments
+    _run_gui()                 # GUI: no arguments (CLI exited above)
