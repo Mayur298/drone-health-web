@@ -45,7 +45,7 @@ def make_previews(pdf_path, uid):
         doc = pdfium.PdfDocument(str(pdf_path))
         try:
             for i in range(len(doc)):
-                bitmap = doc[i].render(scale=1.4)
+                bitmap = doc[i].render(scale=2.5)   # sharper when browser zoom is used
                 img_name = f"{uid}_page{i + 1}.png"
                 bitmap.to_pil().save(UPLOAD_FOLDER / img_name, "PNG")
                 images.append(img_name)
@@ -86,7 +86,8 @@ HTML_PAGE = """
         .footer { text-align: center; margin-top: 25px; font-size: 13px; color: #666; }
         .small { font-size: 12px; color: #666; margin-top: 10px; }
         .preview-title { font-weight: 600; color: #12263F; margin: 18px 0 10px; }
-        .preview img { width: 100%; border: 1px solid #dee2e6; border-radius: 6px; margin-bottom: 15px; background: white; }
+        .preview img { display: block; width: 100%; max-width: 900px; border: 1px solid #dee2e6; border-radius: 6px; margin-bottom: 15px; background: white; }
+        .preview a { display: block; cursor: zoom-in; }
     </style>
 </head>
 <body>
@@ -127,9 +128,12 @@ HTML_PAGE = """
             <div class="preview-title">Report preview</div>
             <div class="preview">
                 {% for img in previews %}
-                <img src="{{ url_for('preview_image', filename=img) }}" alt="Report page {{ loop.index }}">
+                <a href="{{ url_for('preview_image', filename=img) }}" target="_blank" rel="noopener">
+                    <img src="{{ url_for('preview_image', filename=img) }}" alt="Report page {{ loop.index }}">
+                </a>
                 {% endfor %}
             </div>
+            <div class="small">Click a page to open it full size. Download the PDF for the sharpest text.</div>
             {% endif %}
             <a href="{{ url_for('download_file', filename=filename) }}" class="download">📄 Download PDF Report</a>
         </div>

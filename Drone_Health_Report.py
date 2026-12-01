@@ -1087,7 +1087,7 @@ def header(fig, title, sub, score=None, pill=None, pill_color=None):
                               transform=fig.transFigure, zorder=-4))
     fig.text(0.06, 0.958, title, fontsize=21, fontweight="bold", color="white")
     # Small subtitle, kept left of the status pill so no reading is hidden.
-    fig.text(0.06, 0.928, textwrap.shorten(sub, width=95, placeholder=" ..."),
+    fig.text(0.06, 0.928, textwrap.shorten(sub, width=70, placeholder=" ..."),
              fontsize=8.5, color="#C5D0DC")
     if pill:
         box(fig, 0.685, 0.932, 0.155, 0.038, pill_color, r=0.010)
@@ -1310,17 +1310,21 @@ def draw_report(fname, rows, info, series):
     score = health_score(rows)
     fig = plt.figure(figsize=(8.27, 11.69))
     sub_parts = [info["drone"], info["date"] or "date unknown", f"flew {info['flight']:.0f} seconds"]
-    if info.get("serial"):
-        sub_parts.insert(1, f"SN {info['serial']}")
-    if info.get("pilot"):
-        sub_parts.insert(-1, f"Pilot {info['pilot']}")
     header(fig, "Drone Health Report", "   |   ".join(sub_parts),
            score=score, pill=vtxt, pill_color=vcol)
     ok = sum(1 for c in cards if c["status"] == "pass")
     box(fig, 0.061, 0.897, 0.009, 0.009, vcol, r=0.0045)
     # Point to the explain page ONLY when there was a real crash.
     tail = " See the _explain file to learn what happened." if info.get("crash") else ""
-    fig.text(0.079, 0.894, f"{ok} of {len(cards)} areas are fine." + tail,
+    summary_parts = [f"{ok} of {len(cards)} areas are fine." + tail]
+    meta_parts = []
+    if info.get("serial"):
+        meta_parts.append(f"SN {info['serial']}")
+    if info.get("pilot"):
+        meta_parts.append(f"Pilot {info['pilot']}")
+    if meta_parts:
+        summary_parts.append("   |   ".join(meta_parts))
+    fig.text(0.079, 0.894, "   |   ".join(summary_parts),
              fontsize=11.5, fontweight="bold", color=INK)
     # Flight story strip: kept well below the summary line so nothing touches.
     story = flight_story(info, series, rows)
@@ -1541,13 +1545,7 @@ def draw_explain(fname, info, ex):
     pill = "CRASH" if ex["crash"] else {"HEALTHY": "FLIGHT OK", "CHECK ITEMS": "CHECK ITEMS",
                                        "NEEDS ATTENTION": "NEEDS ATTENTION"}.get(v, "FLIGHT OK")
     pill_col = RED if (ex["crash"] or v == "NEEDS ATTENTION") else AMBER if v == "CHECK ITEMS" else GREEN
-    sub_parts = [info["drone"]]
-    if info.get("serial"):
-        sub_parts.append(f"SN {info['serial']}")
-    if info.get("pilot"):
-        sub_parts.append(f"Pilot {info['pilot']}")
-    sub_parts.extend([info["date"] or "date unknown", fname])
-    header(fig, "What happened?", "   |   ".join(sub_parts),
+    header(fig, "What happened?", f"{info['drone']}   |   {info['date'] or 'date unknown'}   |   {fname}",
            pill=pill, pill_color=pill_col)
     fig.text(0.06, 0.880, ex["summary"], fontsize=13, fontweight="bold", color=pill_col)
     fig.text(0.06, 0.861, ex["sub"], fontsize=9.5, color=MUTE)
