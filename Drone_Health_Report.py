@@ -1087,7 +1087,7 @@ def header(fig, title, sub, score=None, pill=None, pill_color=None):
                               transform=fig.transFigure, zorder=-4))
     fig.text(0.06, 0.958, title, fontsize=21, fontweight="bold", color="white")
     # Small subtitle, kept left of the status pill so no reading is hidden.
-    fig.text(0.06, 0.928, textwrap.shorten(sub, width=70, placeholder=" ..."),
+    fig.text(0.06, 0.928, textwrap.shorten(sub, width=95, placeholder=" ..."),
              fontsize=8.5, color="#C5D0DC")
     if pill:
         box(fig, 0.685, 0.932, 0.155, 0.038, pill_color, r=0.010)
@@ -1309,8 +1309,12 @@ def draw_report(fname, rows, info, series):
     vtxt = {"HEALTHY": "ALL GOOD", "CHECK ITEMS": "CHECK ITEMS", "NEEDS ATTENTION": "NEEDS ATTENTION"}[v]
     score = health_score(rows)
     fig = plt.figure(figsize=(8.27, 11.69))
-    header(fig, "Drone Health Report",
-           f"{info['drone']}   |   {info['date'] or 'date unknown'}   |   flew {info['flight']:.0f} seconds",
+    sub_parts = [info["drone"], info["date"] or "date unknown", f"flew {info['flight']:.0f} seconds"]
+    if info.get("serial"):
+        sub_parts.insert(1, f"SN {info['serial']}")
+    if info.get("pilot"):
+        sub_parts.insert(-1, f"Pilot {info['pilot']}")
+    header(fig, "Drone Health Report", "   |   ".join(sub_parts),
            score=score, pill=vtxt, pill_color=vcol)
     ok = sum(1 for c in cards if c["status"] == "pass")
     box(fig, 0.061, 0.897, 0.009, 0.009, vcol, r=0.0045)
@@ -1537,7 +1541,13 @@ def draw_explain(fname, info, ex):
     pill = "CRASH" if ex["crash"] else {"HEALTHY": "FLIGHT OK", "CHECK ITEMS": "CHECK ITEMS",
                                        "NEEDS ATTENTION": "NEEDS ATTENTION"}.get(v, "FLIGHT OK")
     pill_col = RED if (ex["crash"] or v == "NEEDS ATTENTION") else AMBER if v == "CHECK ITEMS" else GREEN
-    header(fig, "What happened?", f"{info['drone']}   |   {info['date'] or 'date unknown'}   |   {fname}",
+    sub_parts = [info["drone"]]
+    if info.get("serial"):
+        sub_parts.append(f"SN {info['serial']}")
+    if info.get("pilot"):
+        sub_parts.append(f"Pilot {info['pilot']}")
+    sub_parts.extend([info["date"] or "date unknown", fname])
+    header(fig, "What happened?", "   |   ".join(sub_parts),
            pill=pill, pill_color=pill_col)
     fig.text(0.06, 0.880, ex["summary"], fontsize=13, fontweight="bold", color=pill_col)
     fig.text(0.06, 0.861, ex["sub"], fontsize=9.5, color=MUTE)
@@ -1603,9 +1613,13 @@ def draw_explain(fname, info, ex):
 # ============================================================================
 # 4. MAIN
 # ============================================================================
-def process(log_path, out_path, ref_params=None):
+def process(log_path, out_path, ref_params=None, pilot="", serial=""):
     log = read_log(log_path)
     rows, info, series, metrics = analyse(log)
+    if pilot:
+        info["pilot"] = pilot
+    if serial:
+        info["serial"] = serial
     if not info["date"]:  # no GPS time: use the file's modified time
         info["date"] = datetime.fromtimestamp(Path(log_path).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
     ex = explain(log, info, rows, metrics, ref_params)
@@ -1663,6 +1677,8 @@ def main():
     ap.add_argument("--drones", help="drones.csv with board_id,name (default: next to this script)")
     ap.add_argument("--ref", help="a log of a HEALTHY drone of the same type, to compare settings")
     ap.add_argument("--json", metavar="FILE", help="also write the batch summary as JSON")
+    ap.add_argument("--pilot", default="", help="pilot name to print on the report")
+    ap.add_argument("--serial", default="", help="drone serial number to print on the report")
     a = ap.parse_args()
     reg = Path(a.drones) if a.drones else Path(__file__).with_name("drones.csv")
     if reg.exists():
@@ -1670,6 +1686,7 @@ def main():
     ref_params = None
     if a.ref:
         ref_params = {x["Name"]: x["Value"] for x in read_log(a.ref).get("PARM", [])}
+    meta = {"pilot": (a.pilot or "").strip(), "serial": (a.serial or "").strip()}
     p = Path(a.path)
     if p.is_dir():
         out_dir = p / "reports"
@@ -1680,7 +1697,7 @@ def main():
                        *p.glob("*.ulg"), *p.glob("*.ULG")})
         for f in logs:
             try:
-                v, m = process(f, out_dir / (f.stem + "_report.pdf"), ref_params)
+                v, m = process(f, out_dir / (f.stem + "_report.pdf"), ref_params, meta["pilot"], meta["serial"])
                 summary.append({"file": f.name, "verdict": v, **m})
                 print(f"{f.name}: {m['drone']}: {v}")
             except Exception as e:  # keep going if one log is broken
@@ -1706,7 +1723,7 @@ def main():
                   f"check/attention {len(summary) - n_ok} | crash {n_crash}")
     else:
         out = Path(a.output) if a.output else p.with_name(p.stem + "_report.pdf")
-        v, m = process(p, out, ref_params)
+        v, m = process(p, out, ref_params, meta["pilot"], meta["serial"])
         print(f"{p.name}: {m['drone']}: {v}  ->  {out}")
 
 

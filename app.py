@@ -70,8 +70,11 @@ HTML_PAGE = """
         h1 { color: #12263F; text-align: center; margin-bottom: 30px; font-size: 24px; }
         .upload-area { border: 2px dashed #0E7C86; border-radius: 8px; padding: 30px; text-align: center; margin-bottom: 25px; background: #fafbfc; }
         .upload-area p { margin: 0 0 10px 0; font-weight: 600; color: #12263F; }
-        .upload-area input[type="file"] { margin: 15px 0; width: 100%; }
-        button { background: #12263F; color: white; border: none; padding: 14px 28px; border-radius: 6px; font-size: 16px; cursor: pointer; width: 100%; }
+        .field { text-align: left; margin: 10px 0; }
+        .field label { display: block; font-size: 13px; font-weight: 600; color: #12263F; margin-bottom: 5px; }
+        .field input[type="text"], .upload-area input[type="file"] { width: 100%; padding: 10px; border: 1px solid #cfd8dc; border-radius: 6px; font-size: 14px; }
+        .upload-area input[type="file"] { padding: 8px; background: white; }
+        button { background: #12263F; color: white; border: none; padding: 14px 28px; border-radius: 6px; font-size: 16px; cursor: pointer; width: 100%; margin-top: 10px; }
         button:hover { background: #0E7C86; }
         button:disabled { background: #ccc; cursor: not-allowed; }
         .msg { margin-top: 20px; padding: 15px; border-radius: 6px; font-size: 14px; }
@@ -92,8 +95,19 @@ HTML_PAGE = """
         
         <div class="upload-area">
             <form method="post" enctype="multipart/form-data">
-                <p>Upload a flight log (.bin or .ulg)</p>
-                <input type="file" name="logfile" accept=".bin,.BIN,.ulg,.ULG" required>
+                <p>Generate a drone health report</p>
+                <div class="field">
+                    <label for="pilot">Pilot Name</label>
+                    <input type="text" id="pilot" name="pilot" value="{{ pilot or '' }}" placeholder="Enter pilot name">
+                </div>
+                <div class="field">
+                    <label for="serial">Drone Serial Number</label>
+                    <input type="text" id="serial" name="serial" value="{{ serial or '' }}" placeholder="Enter drone serial number">
+                </div>
+                <div class="field">
+                    <label for="logfile">Flight Log (.bin or .ulg)</label>
+                    <input type="file" id="logfile" name="logfile" accept=".bin,.BIN,.ulg,.ULG" required>
+                </div>
                 <button type="submit">Generate Report</button>
             </form>
         </div>
@@ -133,15 +147,17 @@ HTML_PAGE = """
 @app.route("/", methods=["GET", "POST"])
 def index():
     if request.method == "POST":
+        pilot = (request.form.get("pilot") or "").strip()
+        serial = (request.form.get("serial") or "").strip()
         f = request.files.get("logfile")
         if not f or f.filename == "":
             flash("Please select a file first.", "error")
-            return redirect(request.url)
+            return render_template_string(HTML_PAGE, show_result=False, previews=[], pilot=pilot, serial=serial)
 
         ext = Path(f.filename).suffix.lower()
         if ext not in (".bin", ".ulg"):
             flash("Only .bin and .ulg files supported.", "error")
-            return redirect(request.url)
+            return render_template_string(HTML_PAGE, show_result=False, previews=[], pilot=pilot, serial=serial)
 
         uid = str(uuid.uuid4())[:8]
         in_name = f"{uid}_{Path(f.filename).name}"
@@ -153,24 +169,31 @@ def index():
 
         try:
             cmd = [sys.executable, str(HR_SCRIPT), str(in_path), "-o", str(out_path)]
+            if pilot:
+                cmd.extend(["--pilot", pilot])
+            if serial:
+                cmd.extend(["--serial", serial])
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
 
             if result.returncode != 0 or not out_path.exists():
                 err = result.stderr or result.stdout or "Unknown error"
                 flash(f"Report generation failed: {err[:500]}", "error")
-                return redirect(request.url)
+                return render_template_string(HTML_PAGE, show_result=False, previews=[],
+                                              pilot=pilot, serial=serial)
 
             merge_explain(out_path, uid)
             previews = make_previews(out_path, uid)
             flash("Report generated successfully!", "success")
             return render_template_string(HTML_PAGE, show_result=True,
-                                          filename=out_name, previews=previews)
+                                          filename=out_name, previews=previews,
+                                          pilot=pilot, serial=serial)
 
         except Exception as e:
             flash(f"Error: {str(e)}", "error")
-            return redirect(request.url)
+            return render_template_string(HTML_PAGE, show_result=False, previews=[],
+                                          pilot=pilot, serial=serial)
 
-    return render_template_string(HTML_PAGE, show_result=False, previews=[])
+    return render_template_string(HTML_PAGE, show_result=False, previews=[], pilot="", serial="")
 
 
 @app.route("/preview/<filename>")
