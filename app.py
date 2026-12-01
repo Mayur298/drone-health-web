@@ -1,0 +1,129 @@
+import os
+import sys
+import uuid
+import subprocess
+import tempfile
+from pathlib import Path
+from flask import Flask, request, render_template_string, send_file, redirect, url_for, flash
+
+app = Flask(__name__)
+app.secret_key = "drone-health-2026"
+app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
+
+BASE_DIR = Path(__file__).resolve().parent
+HR_SCRIPT = BASE_DIR / "Drone_Health_Report.py"
+UPLOAD_FOLDER = Path(tempfile.gettempdir()) / "drone_health_uploads"
+UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
+
+HTML_PAGE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Drone Health Report</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 20px; background: #f0f2f5; margin: 0; }
+        .container { max-width: 600px; margin: 40px auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.1); }
+        h1 { color: #12263F; text-align: center; margin-bottom: 30px; font-size: 24px; }
+        .upload-area { border: 2px dashed #0E7C86; border-radius: 8px; padding: 30px; text-align: center; margin-bottom: 25px; background: #fafbfc; }
+        .upload-area p { margin: 0 0 10px 0; font-weight: 600; color: #12263F; }
+        .upload-area input[type="file"] { margin: 15px 0; width: 100%; }
+        button { background: #12263F; color: white; border: none; padding: 14px 28px; border-radius: 6px; font-size: 16px; cursor: pointer; width: 100%; }
+        button:hover { background: #0E7C86; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        .msg { margin-top: 20px; padding: 15px; border-radius: 6px; font-size: 14px; }
+        .success { background: #e7f4ea; color: #1b7a3c; border: 1px solid #1b7a3c; }
+        .error { background: #fdecea; color: #d32f2f; border: 1px solid #d32f2f; }
+        .result-card { background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 6px; padding: 20px; margin-top: 20px; }
+        a.download { display: inline-block; margin-top: 15px; background: #0E7C86; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; }
+        a.download:hover { background: #0b637a; }
+        .footer { text-align: center; margin-top: 25px; font-size: 13px; color: #666; }
+        .small { font-size: 12px; color: #666; margin-top: 10px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🚁 Drone Health Report</h1>
+        
+        <div class="upload-area">
+            <form method="post" enctype="multipart/form-data">
+                <p>Upload Flight Log (.bin or .ulg)</p>
+                <input type="file" name="logfile" accept=".bin,.BIN,.ulg,.ULG" required>
+                <button type="submit">Generate Report</button>
+            </form>
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                <div class="msg {{ category }}">{{ message }}</div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
+
+        {% if show_result %}
+        <div class="result-card">
+            <p><strong>✅ Report taiyar hai!</strong></p>
+            <a href="{{ url_for('download_file', filename=filename) }}" class="download">📄 Download PDF Report</a>
+        </div>
+        {% endif %}
+
+        <div class="footer">
+            <div class="small">Supports ArduPilot .bin and PX4 .ulg logs</div>
+            <div class="small">Normal flight = 1 page PDF | Crash flight = 2 page PDF</div>
+        </div>
+    </div>
+</body>
+</html>
+"""
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    if request.method == "POST":
+        f = request.files.get("logfile")
+        if not f or f.filename == "":
+            flash("Please select a file first.", "error")
+            return redirect(request.url)
+
+        ext = Path(f.filename).suffix.lower()
+        if ext not in (".bin", ".ulg"):
+            flash("Only .bin and .ulg files supported.", "error")
+            return redirect(request.url)
+
+        uid = str(uuid.uuid4())[:8]
+        in_name = f"{uid}_{Path(f.filename).name}"
+        in_path = UPLOAD_FOLDER / in_name
+        f.save(str(in_path))
+
+        out_name = f"{uid}_report.pdf"
+        out_path = UPLOAD_FOLDER / out_name
+
+        try:
+            cmd = [sys.executable, str(HR_SCRIPT), str(in_path), "-o", str(out_path)]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+
+            if result.returncode != 0 or not out_path.exists():
+                err = result.stderr or result.stdout or "Unknown error"
+                flash(f"Report generation failed: {err[:500]}", "error")
+                return redirect(request.url)
+
+            flash("Report generated successfully!", "success")
+            return render_template_string(HTML_PAGE, show_result=True, filename=out_name)
+
+        except Exception as e:
+            flash(f"Error: {str(e)}", "error")
+            return redirect(request.url)
+
+    return render_template_string(HTML_PAGE, show_result=False)
+
+@app.route("/download/<filename>")
+def download_file(filename):
+    path = UPLOAD_FOLDER / filename
+    if not path.exists():
+        return "File not found", 404
+    return send_file(str(path), as_attachment=True, download_name=filename)
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
