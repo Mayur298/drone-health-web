@@ -92,7 +92,7 @@ HTML_PAGE = """
         
         <div class="upload-area">
             <form method="post" enctype="multipart/form-data">
-                <p>Upload Flight Log (.bin or .ulg)</p>
+                <p>Upload a flight log (.bin or .ulg)</p>
                 <input type="file" name="logfile" accept=".bin,.BIN,.ulg,.ULG" required>
                 <button type="submit">Generate Report</button>
             </form>
@@ -108,7 +108,7 @@ HTML_PAGE = """
 
         {% if show_result %}
         <div class="result-card">
-            <p><strong>✅ Report taiyar hai!</strong></p>
+            <p><strong>✅ Your report is ready.</strong></p>
             {% if previews %}
             <div class="preview-title">Report preview</div>
             <div class="preview">
@@ -123,7 +123,7 @@ HTML_PAGE = """
 
         <div class="footer">
             <div class="small">Supports ArduPilot .bin and PX4 .ulg logs</div>
-            <div class="small">Normal flight = 1 page PDF | Crash flight = 2 page PDF</div>
+            <div class="small">Normal flight: 1-page PDF | Crash flight: 2-page PDF</div>
         </div>
     </div>
 </body>
