@@ -15,6 +15,47 @@ HR_SCRIPT = BASE_DIR / "Drone_Health_Report.py"
 UPLOAD_FOLDER = Path(tempfile.gettempdir()) / "drone_health_uploads"
 UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
 
+
+def merge_explain(pdf_path, uid):
+    """CLI writes a crash explanation as a second PDF; web serves one 2-page file."""
+    explain_path = UPLOAD_FOLDER / f"{uid}_explain.pdf"
+    if not explain_path.exists():
+        return
+    try:
+        from pypdf import PdfReader, PdfWriter
+        writer = PdfWriter()
+        for src in (pdf_path, explain_path):
+            reader = PdfReader(str(src))
+            for page in reader.pages:
+                writer.add_page(page)
+        merged = UPLOAD_FOLDER / f"{uid}_merged.pdf"
+        with merged.open("wb") as fh:
+            writer.write(fh)
+        os.replace(merged, pdf_path)
+        explain_path.unlink(missing_ok=True)
+    except Exception:
+        pass          # keep the original report if merge is unavailable
+
+
+def make_previews(pdf_path, uid):
+    """Render each PDF page to a PNG so the browser can show it before download."""
+    images = []
+    try:
+        import pypdfium2 as pdfium
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            for i in range(len(doc)):
+                bitmap = doc[i].render(scale=1.4)
+                img_name = f"{uid}_page{i + 1}.png"
+                bitmap.to_pil().save(UPLOAD_FOLDER / img_name, "PNG")
+                images.append(img_name)
+        finally:
+            doc.close()
+    except Exception:
+        return []          # preview is optional; download still works
+    return images
+
+
 HTML_PAGE = """
 <!DOCTYPE html>
 <html>
@@ -41,6 +82,8 @@ HTML_PAGE = """
         a.download:hover { background: #0b637a; }
         .footer { text-align: center; margin-top: 25px; font-size: 13px; color: #666; }
         .small { font-size: 12px; color: #666; margin-top: 10px; }
+        .preview-title { font-weight: 600; color: #12263F; margin: 18px 0 10px; }
+        .preview img { width: 100%; border: 1px solid #dee2e6; border-radius: 6px; margin-bottom: 15px; background: white; }
     </style>
 </head>
 <body>
@@ -66,6 +109,14 @@ HTML_PAGE = """
         {% if show_result %}
         <div class="result-card">
             <p><strong>✅ Report taiyar hai!</strong></p>
+            {% if previews %}
+            <div class="preview-title">Report preview</div>
+            <div class="preview">
+                {% for img in previews %}
+                <img src="{{ url_for('preview_image', filename=img) }}" alt="Report page {{ loop.index }}">
+                {% endfor %}
+            </div>
+            {% endif %}
             <a href="{{ url_for('download_file', filename=filename) }}" class="download">📄 Download PDF Report</a>
         </div>
         {% endif %}
@@ -109,18 +160,32 @@ def index():
                 flash(f"Report generation failed: {err[:500]}", "error")
                 return redirect(request.url)
 
+            merge_explain(out_path, uid)
+            previews = make_previews(out_path, uid)
             flash("Report generated successfully!", "success")
-            return render_template_string(HTML_PAGE, show_result=True, filename=out_name)
+            return render_template_string(HTML_PAGE, show_result=True,
+                                          filename=out_name, previews=previews)
 
         except Exception as e:
             flash(f"Error: {str(e)}", "error")
             return redirect(request.url)
 
-    return render_template_string(HTML_PAGE, show_result=False)
+    return render_template_string(HTML_PAGE, show_result=False, previews=[])
+
+
+@app.route("/preview/<filename>")
+def preview_image(filename):
+    name = Path(filename).name
+    path = UPLOAD_FOLDER / name
+    if not path.exists():
+        return "File not found", 404
+    return send_file(str(path), mimetype="image/png")
+
 
 @app.route("/download/<filename>")
 def download_file(filename):
-    path = UPLOAD_FOLDER / filename
+    name = Path(filename).name
+    path = UPLOAD_FOLDER / name
     if not path.exists():
         return "File not found", 404
     return send_file(str(path), as_attachment=True, download_name=filename)

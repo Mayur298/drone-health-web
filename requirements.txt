@@ -1,3 +1,6 @@
 flask
 matplotlib
 gunicorn
+pypdfium2
+pillow
+pypdf
