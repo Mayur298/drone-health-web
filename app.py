@@ -63,6 +63,13 @@ HTML_PAGE = """
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Drone Health Report</title>
+    <meta name="theme-color" content="#12263F">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Drone Health">
+    <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}">
+    <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+    <link rel="alternate icon" href="{{ url_for('static', filename='favicon.ico') }}">
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
     <style>
         * { box-sizing: border-box; }
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 20px; background: #f0f2f5; margin: 0; }
@@ -144,6 +151,11 @@ HTML_PAGE = """
             <div class="small">Normal flight: 1-page PDF | Crash flight: 2-page PDF</div>
         </div>
     </div>
+    <script>
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('/service-worker.js').catch(function () {});
+        }
+    </script>
 </body>
 </html>
 """
@@ -198,6 +210,11 @@ def index():
                                           pilot=pilot, serial=serial)
 
     return render_template_string(HTML_PAGE, show_result=False, previews=[], pilot="", serial="")
+
+
+@app.route("/service-worker.js")
+def service_worker():
+    return send_file(BASE_DIR / "static" / "service-worker.js", mimetype="application/javascript")
 
 
 @app.route("/preview/<filename>")
