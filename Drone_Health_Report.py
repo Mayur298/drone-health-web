@@ -1301,6 +1301,14 @@ def mini_bar(fig, x, y, w, label, value, maximum, good, text):
     fig.text(x, y + 0.0115, f"{label}: {text}", fontsize=7, color=MUTE)
 
 
+def _text_width_in(text, fontsize, weight="bold"):
+    """Rendered text width in inches, so the metadata can be fitted safely."""
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextPath
+    return TextPath((0, 0), text, size=fontsize,
+                    prop=FontProperties(weight=weight)).get_extents().width / 72.0
+
+
 def draw_report(fname, rows, info, series):
     cards = build_cards(rows, info)
     by = {c["title"]: c for c in cards}
@@ -1314,18 +1322,32 @@ def draw_report(fname, rows, info, series):
            score=score, pill=vtxt, pill_color=vcol)
     ok = sum(1 for c in cards if c["status"] == "pass")
     box(fig, 0.061, 0.897, 0.009, 0.009, vcol, r=0.0045)
-    # Point to the explain page ONLY when there was a real crash.
-    tail = " See the _explain file to learn what happened." if info.get("crash") else ""
-    summary_parts = [f"{ok} of {len(cards)} areas are fine." + tail]
+    # Keep the summary short and put the serial/pilot on the right edge, so a
+    # long name or the crash note can never push the metadata off the page.
+    summary_main = f"{ok} of {len(cards)} areas are fine."
+    fig.text(0.079, 0.894, summary_main, fontsize=11.5, fontweight="bold", color=INK)
     meta_parts = []
     if info.get("serial"):
         meta_parts.append(f"S.No. : {info['serial']}")
     if info.get("pilot"):
         meta_parts.append(f"Pilot Name: {info['pilot']}")
     if meta_parts:
-        summary_parts.append("   |   ".join(meta_parts))
-    fig.text(0.079, 0.894, "   |   ".join(summary_parts),
-             fontsize=11.5, fontweight="bold", color=INK)
+        meta = "   |   ".join(meta_parts)
+        right_x = 0.939                      # inside the 0.94 page margin
+        left_end = 0.079 * 8.27 + _text_width_in(summary_main, 11.5)
+        avail = (right_x - 0.012) * 8.27 - left_end
+        fontsize = 11.5
+        while fontsize > 7.5 and _text_width_in(meta, fontsize) > avail:
+            fontsize -= 0.5
+        if _text_width_in(meta, fontsize) > avail:
+            while len(meta) > 10 and _text_width_in(meta + "...", fontsize) > avail:
+                meta = meta[:-1]
+            meta = meta.rstrip() + "..."
+        fig.text(right_x, 0.894, meta, fontsize=fontsize, fontweight="bold",
+                 color=INK, ha="right")
+    if info.get("crash"):
+        fig.text(0.939, 0.8785, "See page 2 for the crash explanation.",
+                 fontsize=7.6, color=MUTE, ha="right")
     # Flight story strip: kept well below the summary line so nothing touches.
     story = flight_story(info, series, rows)
     if story:
