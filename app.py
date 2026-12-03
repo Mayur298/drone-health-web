@@ -249,8 +249,9 @@ HTML_PAGE = """
             background: rgba(240, 244, 248, 0.96); align-items: center; justify-content: center;
             flex-direction: column; text-align: center; padding: 24px; }
         .loading-overlay.show { display: flex; }
-        .spinner { width: 58px; height: 58px; border: 6px solid #d7e3ee; border-top-color: #0E7C86;
-            border-radius: 50%; animation: spin 0.9s linear infinite; margin-bottom: 18px; }
+        .spinner { width: 64px; height: 64px; animation: spin 1s linear infinite; margin-bottom: 18px; }
+        .spinner img { width: 100%; height: 100%; object-fit: contain; border-radius: 10px;
+            background: white; padding: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.15); }
         @keyframes spin { to { transform: rotate(360deg); } }
         .loading-title { font-size: 19px; font-weight: 700; color: #12263F; margin-bottom: 8px; }
         .loading-text { font-size: 14px; color: #4a5a6a; max-width: 330px; line-height: 1.55; }
@@ -312,7 +313,7 @@ HTML_PAGE = """
         </div>
     </div>
     <div class="loading-overlay" id="loadingOverlay" role="status" aria-live="polite">
-        <div class="spinner"></div>
+        <div class="spinner"><img src="/icon-192.png" alt="Drone Logo"></div>
         <div class="loading-title">Generating your report...</div>
         <div class="loading-text">Your file was uploaded successfully. Please wait while the log is read and the PDF is prepared. Do not refresh or upload again.</div>
     </div>
