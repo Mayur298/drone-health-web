@@ -243,6 +243,15 @@ HTML_PAGE = """
         .preview-title { font-weight: 600; color: #12263F; margin: 18px 0 10px; }
         .preview img { display: block; width: 100%; max-width: 900px; border: 1px solid #dee2e6; border-radius: 6px; margin-bottom: 15px; background: white; }
         .preview a { display: block; cursor: zoom-in; }
+        .loading-overlay { display: none; position: fixed; inset: 0; z-index: 9999;
+            background: rgba(240, 244, 248, 0.96); align-items: center; justify-content: center;
+            flex-direction: column; text-align: center; padding: 24px; }
+        .loading-overlay.show { display: flex; }
+        .spinner { width: 58px; height: 58px; border: 6px solid #d7e3ee; border-top-color: #0E7C86;
+            border-radius: 50%; animation: spin 0.9s linear infinite; margin-bottom: 18px; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .loading-title { font-size: 19px; font-weight: 700; color: #12263F; margin-bottom: 8px; }
+        .loading-text { font-size: 14px; color: #4a5a6a; max-width: 330px; line-height: 1.55; }
     </style>
 </head>
 <body>
@@ -265,6 +274,7 @@ HTML_PAGE = """
                     <input type="file" id="logfile" name="logfile" accept=".bin,.BIN,.ulg,.ULG" required>
                 </div>
                 <button type="submit">Generate Report</button>
+                <div class="small">Large flight logs can take up to a minute. Please wait after clicking.</div>
             </form>
         </div>
 
@@ -299,10 +309,36 @@ HTML_PAGE = """
             <div class="small">Normal flight: 1-page PDF | Crash flight: 2-page PDF</div>
         </div>
     </div>
+    <div class="loading-overlay" id="loadingOverlay" role="status" aria-live="polite">
+        <div class="spinner"></div>
+        <div class="loading-title">Generating your report...</div>
+        <div class="loading-text">Your file was uploaded successfully. Please wait while the log is read and the PDF is prepared. Do not refresh or upload again.</div>
+    </div>
     <script>
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('/service-worker.js').catch(function () {});
         }
+        (function () {
+            var form = document.querySelector('.upload-area form');
+            var overlay = document.getElementById('loadingOverlay');
+            var btn = form ? form.querySelector('button[type="submit"]') : null;
+            if (!form || !overlay) return;
+            form.addEventListener('submit', function () {
+                if (!form.checkValidity()) return;
+                overlay.classList.add('show');
+                if (btn) {
+                    btn.disabled = true;
+                    btn.textContent = 'Generating report... Please wait';
+                }
+            });
+            window.addEventListener('pageshow', function () {
+                overlay.classList.remove('show');
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = 'Generate Report';
+                }
+            });
+        })();
     </script>
 </body>
 </html>
