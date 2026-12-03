@@ -249,10 +249,11 @@ HTML_PAGE = """
             background: rgba(240, 244, 248, 0.96); align-items: center; justify-content: center;
             flex-direction: column; text-align: center; padding: 24px; }
         .loading-overlay.show { display: flex; }
-        .spinner { width: 64px; height: 64px; animation: spin 1s linear infinite; margin-bottom: 18px; }
+        .spinner { width: 64px; height: 64px; margin-bottom: 18px; }
         .spinner img { width: 100%; height: 100%; object-fit: contain; border-radius: 10px;
-            background: white; padding: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.15); }
-        @keyframes spin { to { transform: rotate(360deg); } }
+            background: white; padding: 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.25);
+            animation: fly 1.5s ease-in-out infinite; }
+        @keyframes fly { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-14px) scale(1.06); } }
         .loading-title { font-size: 19px; font-weight: 700; color: #12263F; margin-bottom: 8px; }
         .loading-text { font-size: 14px; color: #4a5a6a; max-width: 330px; line-height: 1.55; }
     </style>
