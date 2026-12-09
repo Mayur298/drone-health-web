@@ -61,7 +61,10 @@ import math
 import struct
 import sys
 import textwrap
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from statistics import mean
 
@@ -639,6 +642,45 @@ def gps_date(gps):
     return ""
 
 
+@lru_cache(maxsize=128)
+def place_name(lat, lng):
+    """Best-effort town/city name from GPS coordinates (OpenStreetMap Nominatim)."""
+    try:
+        query = urllib.parse.urlencode({
+            "format": "jsonv2", "lat": f"{lat:.6f}", "lon": f"{lng:.6f}",
+            "zoom": 14, "addressdetails": 1, "accept-language": "en",
+        })
+        req = urllib.request.Request(
+            "https://nominatim.openstreetmap.org/reverse?" + query,
+            headers={
+                "User-Agent": "DroneLogHealthReport/1.0 (+https://drone-health-web.onrender.com)",
+                "Accept": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=4) as response:
+            data = json.load(response)
+        addr = data.get("address") or {}
+        city = (addr.get("city") or addr.get("town") or addr.get("village")
+                or addr.get("municipality"))
+        local = (addr.get("suburb") or addr.get("neighbourhood")
+                 or addr.get("hamlet"))
+        state = addr.get("state")
+        parts = []
+        if local and local != city:
+            parts.append(local)
+        if city:
+            parts.append(city)
+        if state:
+            parts.append(state)
+        if not parts and addr.get("country"):
+            parts.append(addr["country"])
+        if parts:
+            return ", ".join(parts[:3])
+        return (data.get("display_name") or "").split(",")[0]
+    except Exception:
+        return ""
+
+
 def analyse(log):
     """Run all checks. Returns (rows, info, series, metrics)."""
     rows = []  # (check name, value text, limit text, status)
@@ -860,6 +902,26 @@ def analyse(log):
         rows.append(("GPS fix type (lowest)", "3D fix or better" if fix >= 3 else f"fix type {fix}",
                      "3D fix or better", "pass" if fix >= 3 else "fail"))
         metrics["min_sats"], metrics["max_hdop"] = sats, round(hdop, 2)
+
+    # ---- flight location (compact line on page 1) ----
+    gloc = [r for r in log.get("GPS", []) if r.get("Lat") and r.get("Lng") and inwin(r)]
+    if not gloc:
+        gloc = [r for r in log.get("GPS", []) if r.get("Lat") and r.get("Lng")]
+    gloc = [r for r in gloc
+            if abs(float(r["Lat"])) <= 90 and abs(float(r["Lng"])) <= 180]
+    if gloc:
+        fixed = [r for r in gloc if int(r.get("Status", 0) or 0) >= 3] or gloc
+        mid = fixed[len(fixed) // 2]          # a real point near the middle of the flight
+        lat, lng = float(mid["Lat"]), float(mid["Lng"])
+        alt = float(mid.get("Alt", 0) or 0)
+        info["location"] = {
+            "lat": lat, "lng": lng, "alt": alt,
+            "place": place_name(lat, lng),
+        }
+        metrics["lat"], metrics["lng"] = round(lat, 6), round(lng, 6)
+        metrics["alt_m"] = round(alt, 1)
+    else:
+        info["location"] = None
 
     # ---- motor output imbalance ----
     fly_ok = [r for r in fly if not impact or r["TimeUS"] < impact]
@@ -1355,6 +1417,17 @@ def draw_report(fname, rows, info, series):
         box(fig, 0.061, 0.854, 0.004, 0.017, vcol, r=0.002)
         fig.text(0.074, 0.858, textwrap.shorten(story, width=115, placeholder=" ..."),
                  fontsize=8.2, color=INK)
+
+    # Compact flight location: place name, coordinates and GPS altitude.
+    loc = info.get("location")
+    if loc:
+        loc_line = (f"Location: {loc['place'] or 'place name unavailable'}   |   "
+                    f"Lat {loc['lat']:.5f}, Lon {loc['lng']:.5f}   |   "
+                    f"Alt {loc['alt']:.0f} m")
+    else:
+        loc_line = "Location: not available (no GPS fix in this log)"
+    fig.text(0.061, 0.0905, textwrap.shorten(loc_line, width=128, placeholder=" ..."),
+             fontsize=7.4, color=MUTE)
 
     if "Battery" in by:
         card_frame(fig, 0.05, 0.565, 0.90, 0.295, by["Battery"], 98)
