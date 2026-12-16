@@ -664,15 +664,18 @@ def place_name(lat, lng):
                 or addr.get("municipality"))
         local = (addr.get("suburb") or addr.get("neighbourhood")
                  or addr.get("hamlet"))
+        district = addr.get("county") or addr.get("state_district")
         state = addr.get("state")
         parts = []
         if local and local != city:
             parts.append(local)
         if city:
             parts.append(city)
+        elif district:
+            parts.append(district)
         if state:
             parts.append(state)
-        if not parts and addr.get("country"):
+        elif addr.get("country"):
             parts.append(addr["country"])
         if parts:
             return ", ".join(parts[:3])
@@ -856,6 +859,8 @@ def analyse(log):
                                  f"under {LIMITS['used_ok_pct']:.0f} %",
                                  grade(up, LIMITS["used_ok_pct"], LIMITS["used_bad_pct"], False)))
                     metrics["used_pct"] = round(up, 0)
+                    metrics["used_mah"] = round(used, 0)
+                    metrics["capacity_mah"] = round(cap, 0)
             rows.append(("Failsafe settings in the log",
                          f"low {low:.1f} V -> {FS_ACTIONS.get(int(params.get('BATT_FS_LOW_ACT', 0)), '?')}, "
                          f"critical {crt:.1f} V -> {FS_ACTIONS.get(int(params.get('BATT_FS_CRT_ACT', 0)), '?')}",
@@ -1003,6 +1008,12 @@ def simple_msg(m):
     low = m.lower()
     if low.startswith("crash"):
         return "Crash detected, motors stopped"
+    if "battery" in low and "failsafe" in low:
+        return "Battery failsafe triggered"
+    if "battery" in low and ("low" in low or "used" in low):
+        return "Battery voltage went low"
+    if "failsafe" in low:
+        return "Failsafe triggered"
     if "glitch" in low or "compass" in low:
         return "GPS or compass warning"
     if "tank empty" in low:
@@ -1049,13 +1060,14 @@ def build_cards(rows, info):
     lines = {k: [] for k, _, _ in GROUPS}
     if "start_v" in m and d:
         gap = m["min_v_flight"] - d["low"]
-        lines["Battery"].append(f"Full charge is {d['vfull']:.0f} V. It started at {m['start_v']:.1f} V "
-                                f"and the lowest in flight was {m['min_v_flight']:.1f} V.")
-        lines["Battery"].append(f"The drone warns at {d['low']:.1f} V, so it stayed {gap:.1f} V above the warning."
-                                if gap > 0 else f"It went below the {d['low']:.1f} V warning level.")
+        lines["Battery"].append(f"Full charge: {d['vfull']:.0f} V. Started at {m['start_v']:.1f} V. "
+                                f"Lowest in flight: {m['min_v_flight']:.1f} V.")
+        lines["Battery"].append(f"Warning level: {d['low']:.1f} V. It stayed {gap:.1f} V above it."
+                                if gap > 0 else f"Warning level: {d['low']:.1f} V. It went below it.")
     if "used_pct" in m:
-        lines["Battery"].append(f"{'Less than 1' if m['used_pct'] < 1 else format(m['used_pct'], '.0f')} % of the battery was used. "
-                                f"Peak current was {m.get('peak_current_a', 0):.0f} A.")
+        used = "Less than 1" if m["used_pct"] < 1 else format(m["used_pct"], ".0f")
+        lines["Battery"].append(f"Used {used}% of the battery. "
+                                f"Highest current: {m.get('peak_current_a', 0):.0f} A.")
     modes = info.get("modes", [])
     if modes:
         names = [md["name"] for md in modes]
@@ -1063,22 +1075,23 @@ def build_cards(rows, info):
         for n in names:
             if not seen or seen[-1] != n:
                 seen.append(n)
-        line = "Mode: " + " → ".join(seen)
+        line = "Flight mode: " + " → ".join(seen)
         forced = [md for md in modes if md["reason"] not in ("normal", "pilot (RC)")]
         if forced:
             line += f". {forced[-1]['name']} at {forced[-1]['rel']:.0f}s ({forced[-1]['reason']})."
         lines["Battery"].append(line)
     if "max_vibe" in m:
         clips = sum(int(r[1].split()[0]) for r in rows if r[0].startswith("Clipping"))
-        lines["Shaking (vibration)"].append(f"Worst shaking: {m['max_vibe']:.0f}. Safe is under 30.")
+        lines["Shaking (vibration)"].append(f"Worst shaking: {m['max_vibe']:.0f} (safe under 30).")
         if clips:
-            lines["Shaking (vibration)"].append(f"The sensor hit its limit {clips} time(s).")
+            lines["Shaking (vibration)"].append(f"Sensor limit hit {clips} times.")
     if "min_sats" in m:
-        lines["GPS"].append(f"Satellites: {m['min_sats']} (need 10 or more).")
-        lines["GPS"].append(f"Accuracy (HDOP): {m['max_hdop']} (good if under 1.5).")
+        hdop = float(m["max_hdop"])
+        accuracy = "good" if hdop <= 1.5 else "fair" if hdop <= 2.5 else "poor"
+        lines["GPS"].append(f"{m['min_sats']} satellites and {accuracy} accuracy.")
     if "imbalance_pct" in m:
         lines["Motors"].append(f"Average motor difference: {m['imbalance_pct']:.0f}% (limit 10%).")
-        lines["Motors"].append(f"Worst moment: {m['spread_pct']:.0f}% (limit 40%)."
+        lines["Motors"].append(f"At the hardest moment: {m['spread_pct']:.0f}% (limit 40%)."
                                + (" Motors were fighting to stay balanced." if m["spread_pct"] > 40 else ""))
     for t in info.get("flagged", [])[:3]:
         lines["Warnings"].append("- " + simple_msg(t))
@@ -1093,48 +1106,28 @@ def build_cards(rows, info):
 
 
 def flight_story(info, series, rows):
-    """One plain line: what happened, and what was only a RESULT."""
-    def important(md):
-        r = md["reason"].lower()
-        return ("failsafe" in r or "geofence" in r or "ground station" in r
-                or md["name"] in ("RTL", "Land", "Auto RTL", "Smart RTL"))
-
-    def short_reason(md):
-        r = (md.get("reason") or "").lower()
-        if "battery" in r or "failsafe" in r:
-            return "battery"
-        if "pilot" in r or "rc" in r:
-            return "pilot"
-        if "ground" in r:
-            return "GCS"
-        if "mission" in r:
-            return "mission"
-        return r[:10]
-
-    events = []
-    for md in info.get("modes", []):
-        if not important(md):
-            continue
-        txt = f"{md['rel']:.0f}s {md['name']}"
-        why = short_reason(md)
-        if why and why != "normal":
-            txt += f" ({why})"
-        events.append((md["rel"], txt))
-    it = series.get("impact_rel")
-    if it is not None:
-        events.append((it, f"{it:.0f}s impact"))
-    events.sort()
-    if events:
-        bits = "  →  ".join(text for _, text in events)
-        tail = ("  |  after impact = RESULT"
-                if it is not None else "  |  rest normal")
-        return bits + tail
-    bad = [c["title"] for c in build_cards(rows, info) if c["status"] != "pass"]
+    """One plain line: what the reader should do next."""
+    if info.get("crash"):
+        return "Crash detected. Do not fly. See page 2 for what happened."
+    bad = [c for c in build_cards(rows, info) if c["status"] != "pass"]
     if not bad:
-        return "Whole flight was fine - all checks passed."
+        return "The whole flight was fine. Keep flying as normal."
     friendly = {"Battery": "battery", "Shaking (vibration)": "vibration",
-                "Motors": "motor", "GPS": "GPS", "Warnings": "warning"}
-    return f"One item needs a look: {friendly.get(bad[0], bad[0])}. Everything else was fine."
+                "Motors": "motors", "GPS": "GPS", "Warnings": "warning messages"}
+    names = []
+    for card in bad:
+        name = friendly.get(card["title"], card["title"].lower())
+        if name not in names:
+            names.append(name)
+    if len(names) == 1:
+        what = names[0]
+    elif len(names) == 2:
+        what = f"{names[0]} and {names[1]}"
+    else:
+        what = ", ".join(names[:-1]) + " and " + names[-1]
+    if any(c["status"] == "fail" for c in bad):
+        return f"Do not fly. Check {what} first. See page 2."
+    return f"Check {what} before the next flight. Everything else was fine."
 
 
 def box(fig, x, y, w, h, fc, r=0.007):
@@ -1169,7 +1162,8 @@ def header(fig, title, sub, score=None, pill=None, pill_color=None):
                  ha="center", va="center")
 
 
-def card_frame(fig, x, y, w, h, c, width):
+def card_head(fig, x, y, w, h, c):
+    """Card background, status strip, icon, title, pill and the one-line answer."""
     box(fig, x, y, w, h, CARD)
     box(fig, x, y, 0.007, h, ST[c["status"]], r=0.003)
     fig.add_artist(Circle((x + 0.030, y + h - 0.022), 0.008, transform=fig.transFigure,
@@ -1182,7 +1176,11 @@ def card_frame(fig, x, y, w, h, c, width):
              ICON[c["status"]] + " " + PILL[c["status"]], fontsize=7.2, fontweight="bold",
              color="white", ha="center", va="center")
     fig.text(x + 0.022, y + h - 0.054, c["head"], fontsize=12.5, fontweight="bold", color=INK)
-    yy = y + h - 0.076
+
+
+def card_frame(fig, x, y, w, h, c, width, extra=0.0):
+    card_head(fig, x, y, w, h, c)
+    yy = y + h - 0.076 - extra
     for t in c["lines"]:
         for ln in textwrap.wrap(t, width):
             fig.text(x + 0.022, yy, ln, fontsize=8.6, color=INK)
@@ -1211,6 +1209,16 @@ def battery_chart(fig, series, info, x, y, w, h):
     axv = fig.add_axes([x, y + h * 0.40, w, h * 0.60])
     axc = fig.add_axes([x, y, w, h * 0.32], sharex=axv)
     xs, ys = series["volt"]
+    imp = info.get("impact_t")
+    it = None
+    # Crash: graph sirf flight tak rakho. Impact ke baad voltage gir jata hai,
+    # us se poora graph dab jata hai (5-48 wala scale). Impact alag mark hoga.
+    if imp is not None and ts is not None and math.isfinite(ts):
+        it = (imp - ts) / 1e6
+        keep = [(a, b) for a, b in zip(xs, ys) if a <= it + 0.25]
+        if len(keep) > 5:
+            xs = [p[0] for p in keep]
+            ys = [p[1] for p in keep]
     lo_y = min(min(ys), low or min(ys)) - 2
     hi_y = max(ys) + 2.5
     if hi_y - lo_y < 8:              # keep room for mode labels in short-range logs
@@ -1225,7 +1233,10 @@ def battery_chart(fig, series, info, x, y, w, h):
     # not touch a label already there - no log can make two messages overlap.
     label_rows = [0.88, 0.73, 0.58, 0.43, 0.28, 0.13]   # 6 rows, clear gap each
     placed = [[] for _ in label_rows]
-    xspan = max((xs[-1] - xs[0]) if xs else 0, t_end or 0, 1.0) * 1.1
+    if it is not None and xs:
+        xspan = max(xs[-1] - xs[0], 1.0) * 1.1
+    else:
+        xspan = max((xs[-1] - xs[0]) if xs else 0, t_end or 0, 1.0) * 1.1
 
     def put_label(text, xpos, color, fontsize=6, bold=False, ha="center"):
         half = len(text) * 3.9 * (fontsize / 6.0) / (max(w, 0.1) * 595) * xspan / 2
@@ -1256,9 +1267,15 @@ def battery_chart(fig, series, info, x, y, w, h):
                 put_label(" " + lbl, tt, MUTE, fontsize=7, ha="left")
     if imp is not None and math.isfinite(ts):
         it = (imp - ts) / 1e6
-        axv.axvspan(it, xs[-1] if xs else it, color=RED, alpha=0.06)   # crash RESULT zone
+        x_right = xs[-1] if xs else it
+        if x_right > it:
+            axv.axvspan(it, x_right, color=RED, alpha=0.06)   # crash RESULT zone
         axv.axvline(it, color=RED, lw=1, ls="--")
-        put_label(" impact = RESULT", it, RED, fontsize=7, bold=True, ha="left")
+        near_end = bool(xs) and it > xs[0] + (xs[-1] - xs[0]) * 0.55
+        if near_end:
+            put_label("impact = RESULT ", it, RED, fontsize=7, bold=True, ha="right")
+        else:
+            put_label(" impact = RESULT", it, RED, fontsize=7, bold=True, ha="left")
     if low:
         put_label(f" warn {low:.1f}V", xs[-1], RED, fontsize=7, ha="right")
 
@@ -1274,6 +1291,9 @@ def battery_chart(fig, series, info, x, y, w, h):
         a = max(0.0, md["rel"])          # clamp pre-takeoff modes to the start
         b = modes[i + 1]["rel"] if i + 1 < len(modes) else (t_end if t_end is not None else (xs[-1] if xs else a))
         b = max(0.0, b)
+        if xs:
+            b = min(b, xs[-1])
+            a = min(a, xs[-1])
         if b <= a:
             b = a + 1
         col = mcolor.get(md["name"], MUTE)
@@ -1292,6 +1312,11 @@ def battery_chart(fig, series, info, x, y, w, h):
     style_ax(axv)
     if "curr" in series and series["curr"][0]:
         cx, cy = series["curr"]
+        if it is not None:
+            keep = [(a, b) for a, b in zip(cx, cy) if a <= it + 0.25]
+            if len(keep) > 5:
+                cx = [p[0] for p in keep]
+                cy = [p[1] for p in keep]
         axc.fill_between(cx, cy, color=ORANGE, alpha=0.25)
         axc.plot(cx, cy, color=ORANGE, lw=1.1)
         ip = max(range(len(cy)), key=lambda k: cy[k])
@@ -1303,38 +1328,88 @@ def battery_chart(fig, series, info, x, y, w, h):
     style_ax(axc)
 
 
-def vibe_chart(fig, series, x, y, w, h):
-    if "vibe" not in series:
+def charge_strip(fig, c, info):
+    """Chhota charge/discharge hisaab headline ke neeche: icon + ek line.
+
+    Icon ka fill = capacity bachi hui (100 - used)%. Rang neutral teal hai
+    taaki battery problem wale red pill se confuse na ho — asal verdict
+    upar pill aur neeche wale purane chart se hi aata hai.
+    """
+    m = info.get("m", {})
+    if "used_pct" not in m:
         return
-    ax = fig.add_axes([x, y, w, h])
-    xs, ys = series["vibe"]
-    top = 100.0                      # fixed scale: one spike cannot squash the flight
-    ax.axhspan(0, 30, color=GREEN, alpha=0.10)
-    ax.axhspan(30, 60, color=AMBER, alpha=0.12)
-    ax.axhspan(60, top, color=RED, alpha=0.10)
-    # Light raw line + bold rolling average: easy to read even with crash spikes.
-    ax.plot(xs, [min(v, top) for v in ys], color=NAVY, lw=0.7, alpha=0.35)
-    n = max(3, len(ys) // 60)
-    cum = [0.0]
-    for v in ys:
-        cum.append(cum[-1] + v)
-    smooth = []
-    for i in range(len(ys)):
-        a, b = max(0, i - n // 2), min(len(ys), i + n // 2 + 1)
-        smooth.append(min((cum[b] - cum[a]) / (b - a), top))
-    ax.plot(xs, smooth, color=NAVY, lw=1.8)
-    ax.set_ylim(0, top)
-    if series.get("impact_rel") is not None:
-        it = series["impact_rel"]
-        ax.axvspan(it, xs[-1] if xs else it, color=RED, alpha=0.06)   # crash RESULT zone
-        ax.axvline(it, color=RED, lw=1, ls="--")
-        ax.text(it, top * 0.95, "impact ", fontsize=7, color=RED, va="top", ha="right")
-        ax.text((xs[-1] if xs else it) * 0.98, top * 0.05, "result",
-                fontsize=7, color=RED, va="bottom", ha="right")
-    for yy, lbl in ((15, "OK"), (45, "high"), (75, "too high")):
-        ax.text(1.01, yy, lbl, transform=ax.get_yaxis_transform(), fontsize=7, color=MUTE, va="center")
-    ax.set_xlabel("seconds since the motors started", fontsize=8, color=MUTE)
-    style_ax(ax)
+    used_pct = float(m["used_pct"])
+    if used_pct < 1:
+        left_txt = "99%+"
+        frac = 0.995
+        used_txt = "<1%"
+    else:
+        left_txt = f"{max(0.0, 100.0 - used_pct):.0f}%"
+        frac = max(0.0, min(1.0, (100.0 - used_pct) / 100.0))
+        used_txt = f"{used_pct:.0f}%"
+    if m.get("used_mah") is not None:
+        text = (f"discharge {float(m['used_mah']) / 1000:.1f} Ah ({used_txt})"
+                f" · charge left {left_txt}")
+    else:
+        text = f"discharge {used_txt} · charge left {left_txt}"
+    bw, bh = 0.050, 0.0155
+    ix = 0.072                      # headline ke neeche, left se shuru
+    tw = _text_width_in(text, 8.6, weight="normal") / 8.27
+    if ix + bw + 0.010 + tw > 0.920:
+        text = f"{used_txt} used · {left_txt} left"
+        tw = _text_width_in(text, 8.6, weight="normal") / 8.27
+        if ix + bw + 0.010 + tw > 0.920:
+            return
+    by = 0.792 - bh / 2
+    fig.add_artist(FancyBboxPatch((ix, by), bw, bh, boxstyle="round,pad=0,rounding_size=0.002",
+                                  transform=fig.transFigure, fc="white", ec="#B9C4CF", lw=1.1, zorder=2))
+    fig.add_artist(FancyBboxPatch((ix + bw + 0.0012, by + bh * 0.24), 0.0045, bh * 0.52,
+                                  boxstyle="round,pad=0,rounding_size=0.0008",
+                                  transform=fig.transFigure, fc="#B9C4CF", ec="none", zorder=2))
+    if frac > 0.02:
+        ins = 0.0018
+        fig.add_artist(FancyBboxPatch((ix + ins, by + ins), max(0.004, (bw - 2 * ins) * frac),
+                                      bh - 2 * ins, boxstyle="round,pad=0,rounding_size=0.0012",
+                                      transform=fig.transFigure, fc=TEAL, ec="none", zorder=3))
+    fig.text(ix + bw + 0.010, 0.7885, text, fontsize=8.6, color=MUTE)
+
+
+def vibe_card(fig, c, info):
+    """Vibration card: one big number and a green / amber / red gauge."""
+    x, y, w, h = 0.05, 0.285, 0.44, 0.265
+    card_head(fig, x, y, w, h, c)
+    m = info.get("m", {})
+    if "max_vibe" not in m:
+        yy = y + h - 0.076
+        for t in c["lines"]:
+            for ln in textwrap.wrap(t, 46):
+                fig.text(x + 0.022, yy, ln, fontsize=8.6, color=INK)
+                yy -= 0.0165
+        return
+    v = float(m["max_vibe"])
+    good, bad = LIMITS["vibe_good"], LIMITS["vibe_bad"]
+    col = ST[c["status"]]
+    num = f"{v:.0f}"
+    fig.text(x + 0.022, y + h - 0.098, num, fontsize=26, fontweight="bold", color=col)
+    lx = x + 0.022 + _text_width_in(num, 26) / 8.27 + 0.010
+    fig.text(lx, y + h - 0.086, "worst shaking", fontsize=9, color=MUTE)
+    fig.text(lx, y + h - 0.104, f"safe under {good:.0f}", fontsize=8.2, color=MUTE)
+    gx, gy, gw, gh = x + 0.025, y + 0.075, w - 0.05, 0.030
+    box(fig, gx, gy, gw * good / 100.0, gh, GREEN, r=0.006)
+    box(fig, gx + gw * good / 100.0, gy, gw * (bad - good) / 100.0, gh, AMBER, r=0.0)
+    box(fig, gx + gw * bad / 100.0, gy, gw * (100.0 - bad) / 100.0, gh, RED, r=0.006)
+    frac = min(1.0, max(0.0, v / 100.0))
+    mx = gx + gw * frac
+    fig.add_artist(plt.Line2D([mx, mx], [gy - 0.010, gy + gh + 0.010], color=INK, lw=1.8,
+                              transform=fig.transFigure, zorder=3))
+    fig.add_artist(Circle((mx, gy + gh + 0.010), 0.0035, transform=fig.transFigure,
+                          fc=INK, ec="none", zorder=3))
+    for xx, lbl, al in ((0.0, "0", "left"), (good / 100.0, f"{good:.0f}", "center"),
+                        (bad / 100.0, f"{bad:.0f}", "center"), (1.0, "100", "right")):
+        fig.text(gx + gw * xx, gy - 0.013, lbl, fontsize=7, color=MUTE, ha=al)
+    clip_line = next((t for t in c["lines"] if "limit" in t.lower()), None)
+    fig.text(x + 0.025, gy - 0.033, clip_line or "No sensor limit hit.",
+             fontsize=8, color=MUTE)
 
 
 def motor_chart(fig, series, x, y, w, h):
@@ -1383,10 +1458,18 @@ def draw_report(fname, rows, info, series):
     header(fig, "Drone Health Report", "   |   ".join(sub_parts),
            score=score, pill=vtxt, pill_color=vcol)
     ok = sum(1 for c in cards if c["status"] == "pass")
+    bad = [c for c in cards if c["status"] != "pass"]
     box(fig, 0.061, 0.897, 0.009, 0.009, vcol, r=0.0045)
-    # Keep the summary short and put the serial/pilot on the right edge, so a
-    # long name or the crash note can never push the metadata off the page.
-    summary_main = f"{ok} of {len(cards)} areas are fine."
+    # Plain-language overall answer: what happened and whether to fly.
+    if not bad:
+        summary_main = f"All {len(cards)} checks passed - no action needed."
+    else:
+        n = len(bad)
+        verb = "needs" if n == 1 else "need"
+        if any(c["status"] == "fail" for c in bad):
+            summary_main = f"{n} of {len(cards)} checks {verb} attention - do not fly."
+        else:
+            summary_main = f"{n} of {len(cards)} checks {verb} a look before flying."
     fig.text(0.079, 0.894, summary_main, fontsize=11.5, fontweight="bold", color=INK)
     meta_parts = []
     if info.get("serial"):
@@ -1407,15 +1490,12 @@ def draw_report(fname, rows, info, series):
             meta = meta.rstrip() + "..."
         fig.text(right_x, 0.894, meta, fontsize=fontsize, fontweight="bold",
                  color=INK, ha="right")
-    if info.get("crash"):
-        fig.text(0.939, 0.8785, "See page 2 for the crash explanation.",
-                 fontsize=7.6, color=MUTE, ha="right")
     # Flight story strip: kept well below the summary line so nothing touches.
     story = flight_story(info, series, rows)
     if story:
-        box(fig, 0.061, 0.854, 0.878, 0.017, LIGHT, r=0.004)
-        box(fig, 0.061, 0.854, 0.004, 0.017, vcol, r=0.002)
-        fig.text(0.074, 0.858, textwrap.shorten(story, width=115, placeholder=" ..."),
+        box(fig, 0.061, 0.864, 0.878, 0.015, LIGHT, r=0.004)
+        box(fig, 0.061, 0.864, 0.004, 0.015, vcol, r=0.002)
+        fig.text(0.074, 0.867, textwrap.shorten(story, width=115, placeholder=" ..."),
                  fontsize=8.2, color=INK)
 
     # Compact flight location: place name, coordinates and GPS altitude.
@@ -1430,11 +1510,11 @@ def draw_report(fname, rows, info, series):
              fontsize=7.4, color=MUTE)
 
     if "Battery" in by:
-        card_frame(fig, 0.05, 0.565, 0.90, 0.295, by["Battery"], 98)
-        battery_chart(fig, series, info, 0.12, 0.593, 0.80, 0.132)
+        card_frame(fig, 0.05, 0.565, 0.90, 0.295, by["Battery"], 98, extra=0.011)
+        charge_strip(fig, by["Battery"], info)
+        battery_chart(fig, series, info, 0.12, 0.593, 0.80, 0.121)
     if "Shaking (vibration)" in by:
-        card_frame(fig, 0.05, 0.285, 0.44, 0.265, by["Shaking (vibration)"], 46)
-        vibe_chart(fig, series, 0.10, 0.325, 0.33, 0.11)
+        vibe_card(fig, by["Shaking (vibration)"], info)
     if "Motors" in by:
         card_frame(fig, 0.51, 0.285, 0.44, 0.265, by["Motors"], 46)
         motor_chart(fig, series, 0.56, 0.325, 0.37, 0.11)
@@ -1443,17 +1523,18 @@ def draw_report(fname, rows, info, series):
         mm = info.get("m", {})
         if "max_hdop" in mm:
             hd = float(mm["max_hdop"])
-            mini_bar(fig, 0.075, 0.146, 0.36, "HDOP", hd, 3.0, hd <= 1.5,
-                     f"{mm['max_hdop']} (good < 1.5)")
+            acc = "good" if hd <= 1.5 else "fair" if hd <= 2.5 else "poor"
+            mini_bar(fig, 0.075, 0.146, 0.36, "GPS accuracy", hd, 3.0, hd <= 1.5,
+                     f"{mm['max_hdop']} ({acc})")
         if "min_sats" in mm:
             st_ = int(mm["min_sats"])
             mini_bar(fig, 0.075, 0.116, 0.36, "Satellites", st_, 30, st_ >= 10,
-                     f"{st_} / 30")
+                     f"{st_} (need 10+)")
     if "Warnings" in by:
         card_frame(fig, 0.51, 0.105, 0.44, 0.165, by["Warnings"], 46)
     fig.add_artist(plt.Line2D([0.06, 0.94], [0.080, 0.080], color=LINE, lw=0.9,
                               transform=fig.transFigure, zorder=-4))
-    fig.text(0.06, 0.064, "Voltage dips when the motors work hard (the orange graph goes up). That is normal.",
+    fig.text(0.06, 0.064, "Green = OK. Amber = check. Red = problem. Voltage dips under load are normal.",
              fontsize=8, color=MUTE)
     fig.text(0.06, 0.046, "Limits: ArduPilot Vibration / Battery Failsafe / GPS docs (starting values - tune to our fleet).",
              fontsize=7.5, color=MUTE)
