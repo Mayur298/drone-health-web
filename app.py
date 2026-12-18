@@ -242,6 +242,10 @@ HTML_PAGE = """
         a.download:hover { background: #0b637a; }
         .footer { text-align: center; margin-top: 25px; font-size: 13px; color: #666; }
         .small { font-size: 12px; color: #666; margin-top: 10px; }
+        .file-status { margin-top: 8px; font-size: 13px; color: #66717F; background: #fff;
+            border: 1px solid #D5DBE3; border-radius: 6px; padding: 8px 10px; }
+        .file-status.ok { color: #14532d; border-color: #2E9E6B; background: #eaf7f0; }
+        .file-status.error { color: #7a1f1f; border-color: #D64545; background: #fdf0f0; }
         .preview-title { font-weight: 600; color: #12263F; margin: 18px 0 10px; }
         .preview img { display: block; width: 100%; max-width: 900px; border: 1px solid #dee2e6; border-radius: 6px; margin-bottom: 15px; background: white; }
         .preview a { display: block; cursor: zoom-in; }
@@ -288,6 +292,7 @@ HTML_PAGE = """
                 <div class="field">
                     <label for="logfile">Flight Log (.bin or .ulg)</label>
                     <input type="file" id="logfile" name="logfile" accept=".bin,.BIN,.ulg,.ULG" required>
+                    <div class="file-status" id="fileStatus" aria-live="polite">No file selected yet. Choose a .bin or .ulg log file.</div>
                 </div>
                 <button type="submit">Generate Report</button>
                 <div class="small">Large flight logs can take up to a minute. Please wait after clicking.</div>
@@ -367,8 +372,47 @@ HTML_PAGE = """
                 if (btn) { btn.disabled = false; btn.textContent = 'Generate Report'; }
                 if (!ok) alert('Upload failed. Please try again on Wi-Fi.');
             }
+            var fileInput = document.getElementById('logfile');
+            var fileStatus = document.getElementById('fileStatus');
+            function fmtSize(bytes) {
+                if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+                if (bytes >= 1024) return Math.round(bytes / 1024) + ' KB';
+                return bytes + ' B';
+            }
+            function checkFile() {
+                if (!fileInput || !fileStatus) return true;
+                var f = fileInput.files && fileInput.files[0];
+                if (!f) {
+                    fileStatus.className = 'file-status';
+                    fileStatus.textContent = 'No file selected yet. Choose a .bin or .ulg log file.';
+                    if (btn) btn.disabled = true;
+                    return false;
+                }
+                var name = f.name.toLowerCase();
+                if (!(name.endsWith('.bin') || name.endsWith('.ulg'))) {
+                    fileStatus.className = 'file-status error';
+                    fileStatus.textContent = 'Wrong file: ' + f.name + '. Please choose a .bin or .ulg log file.';
+                    if (btn) btn.disabled = true;
+                    return false;
+                }
+                if (f.size > 50 * 1024 * 1024) {
+                    fileStatus.className = 'file-status error';
+                    fileStatus.textContent = 'This file is ' + fmtSize(f.size) + ' — too big. Website limit is 50 MB.';
+                    if (btn) btn.disabled = true;
+                    return false;
+                }
+                fileStatus.className = 'file-status ok';
+                fileStatus.textContent = '✓ File selected: ' + f.name + ' (' + fmtSize(f.size) + ') — now tap Generate Report.';
+                if (btn) btn.disabled = false;
+                return true;
+            }
+            if (fileInput) {
+                fileInput.addEventListener('change', checkFile);
+                checkFile();
+            }
             form.addEventListener('submit', function (event) {
                 if (!form.checkValidity()) return;
+                if (!checkFile()) { event.preventDefault(); return; }
                 event.preventDefault();
                 if (btn) { btn.disabled = true; btn.textContent = 'Uploading... Please wait'; }
                 setUploading(0);
@@ -395,10 +439,8 @@ HTML_PAGE = """
             window.addEventListener('pageshow', function () {
                 overlay.classList.remove('show');
                 setGenerating();
-                if (btn) {
-                    btn.disabled = false;
-                    btn.textContent = 'Generate Report';
-                }
+                if (btn) btn.textContent = 'Generate Report';
+                checkFile();
             });
         })();
     </script>

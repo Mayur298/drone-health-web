@@ -188,7 +188,7 @@ ULOG_BASES = {
     "double": ("d", 8), "bool": ("?", 1), "char": ("c", 1),
 }
 ULOG_WANT = {
-    "battery_status", "vehicle_gps_position", "estimator_status",
+    "battery_status", "vehicle_gps_position", "sensor_gps", "estimator_status",
     "sensor_preflight", "actuator_outputs", "vehicle_attitude",
     "vehicle_attitude_setpoint", "vehicle_status", "commander_state",
     "vehicle_land_detected", "actuator_armed", "rc_channels", "input_rc",
@@ -457,14 +457,22 @@ def read_ulg(path):
                 "VibeZ": 0.0, "Clip": 0})
 
     # --- GPS ---
-    for r in raw.get("vehicle_gps_position", []):
-        lat, lng = _ulog_num(r.get("lat")) / 1e7, _ulog_num(r.get("lon")) / 1e7
+    # Old PX4 ULog: lat/lon as int (1e-7 deg), alt in mm.
+    # New PX4 (1.16+): latitude_deg/longitude_deg in degrees, altitude_msl_m in m.
+    gps_rows = raw.get("vehicle_gps_position") or raw.get("sensor_gps") or []
+    for r in gps_rows:
+        if r.get("latitude_deg") is not None:
+            lat, lng = _ulog_num(r.get("latitude_deg")), _ulog_num(r.get("longitude_deg"))
+            alt_m = _ulog_num(r.get("altitude_msl_m"))
+        else:
+            lat, lng = _ulog_num(r.get("lat")) / 1e7, _ulog_num(r.get("lon")) / 1e7
+            alt_m = _ulog_num(r.get("alt")) / 1000.0
         if not lat and not lng:
             continue
         wk, ms = _utc_to_gps(r.get("time_utc_usec", 0))
         out["GPS"].append({
             "TimeUS": int(r["timestamp"]), "Lat": lat, "Lng": lng,
-            "Alt": _ulog_num(r.get("alt")) / 1000.0,
+            "Alt": alt_m,
             "NSats": int(_ulog_num(r.get("satellites_used"))),
             "HDop": _ulog_num(r.get("hdop")),
             "Status": int(_ulog_num(r.get("fix_type"))),
@@ -483,7 +491,9 @@ def read_ulg(path):
         outs = by_inst[inst]
         n = max((int(r.get("noutputs", 0) or 0) for r in outs), default=0)
         n = min(n or 16, 16)
-        maxima = [max((_ulog_pwm((r.get("output") or [])[i])
+        # Decide "active" from the RAW values: an unused channel is raw 0.0,
+        # which _ulog_pwm would turn into a fake 1500 neutral.
+        maxima = [max((_ulog_num((r.get("output") or [])[i])
                        for r in outs if i < len(r.get("output") or [])), default=0)
                   for i in range(n)]
         active = [i for i, m in enumerate(maxima) if m > 100] or [i for i, m in enumerate(maxima) if m > 0]
@@ -491,7 +501,10 @@ def read_ulg(path):
             vals = r.get("output") or []
             row = {"TimeUS": int(r["timestamp"])}
             for c, i in enumerate(active, 1):
-                row[f"C{c}"] = _ulog_pwm(vals[i]) if i < len(vals) else 0.0
+                # Raw 0 on a motor channel means motor off (disarmed), not
+                # neutral — do not turn it into a fake 1500.
+                row[f"C{c}"] = (0.0 if _ulog_num(vals[i]) == 0 else _ulog_pwm(vals[i])) \
+                    if i < len(vals) else 0.0
             out["RCOU"].append(row)
 
     # --- RC input ---
@@ -725,6 +738,11 @@ def analyse(log):
     keys = present or [k for k in ("C1", "C2", "C3", "C4") if any(k in r for r in rcou)]
     fly = [r for r in rcou if keys and all(k in r for k in keys)
            and mean(r[k] for k in keys) > 1200]
+    if not fly:
+        # Low-hover vehicles (e.g. PX4 quads hovering near 1050 us) never cross
+        # 1200; anything clearly above the 1000 us idle counts as motors-on.
+        fly = [r for r in rcou if keys and all(k in r for k in keys)
+               and mean(r[k] for k in keys) > 1010]
     if fly:
         ts, te = fly[0]["TimeUS"], fly[-1]["TimeUS"]
     else:
@@ -931,20 +949,36 @@ def analyse(log):
     # ---- motor output imbalance ----
     fly_ok = [r for r in fly if not impact or r["TimeUS"] < impact]
     if fly_ok:
+        # PX4 logs carry unused actuator channels held at exactly 1500 (neutral)
+        # for the whole flight (e.g. M5/M6 on a quad). Those are not motors, so
+        # leave them out instead of letting them fake an imbalance.
+        active_keys = []
+        for k in keys:
+            vals = [r[k] for r in fly_ok]
+            if max(vals) - min(vals) < 1.0 and abs(mean(vals) - 1500.0) < 1.0:
+                continue
+            active_keys.append(k)
+        if len(active_keys) >= 2:
+            keys = active_keys
         means = [mean(r[k] for r in fly_ok) for k in keys]
         avg_out = mean(means)
         imb = (max(means) - min(means)) / avg_out * 100 if avg_out else 0.0
-        hi, lo = means.index(max(means)) + 1, means.index(min(means)) + 1
+        hi = int(keys[means.index(max(means))][1:])
+        lo = int(keys[means.index(min(means))][1:])
         spread = pct95([(max(r[k] for k in keys) - min(r[k] for k in keys)) /
                         mean(r[k] for k in keys) * 100 for r in fly_ok])
-        rows.append((f"Motor imbalance, average ({len(keys)} motors; M{hi} high, M{lo} low)",
-                     f"{imb:.1f} %", f"{LIMITS['imbalance_ok_pct']:.0f} % or less",
-                     grade(imb, LIMITS["imbalance_ok_pct"], LIMITS["imbalance_bad_pct"], False)))
-        rows.append(("Motor spread at the worst moments (top 5 %)", f"{spread:.1f} %",
-                     f"{LIMITS['spread_ok_pct']:.0f} % or less",
-                     grade(spread, LIMITS["spread_ok_pct"], LIMITS["spread_bad_pct"], False)))
         series["motors"] = means
-        metrics["imbalance_pct"], metrics["spread_pct"] = round(imb, 1), round(spread, 1)
+        # PX4 actuator outputs sit near 1000 us in a hover, so the ArduPilot
+        # percentage limits (calibrated around 1500 us) would flag a healthy
+        # PX4 flight as uneven. Keep the values, but do not grade PX4 motors.
+        if not str(info.get("firmware", "")).startswith("PX4"):
+            rows.append((f"Motor imbalance, average ({len(keys)} motors; M{hi} high, M{lo} low)",
+                         f"{imb:.1f} %", f"{LIMITS['imbalance_ok_pct']:.0f} % or less",
+                         grade(imb, LIMITS["imbalance_ok_pct"], LIMITS["imbalance_bad_pct"], False)))
+            rows.append(("Motor spread at the worst moments (top 5 %)", f"{spread:.1f} %",
+                         f"{LIMITS['spread_ok_pct']:.0f} % or less",
+                         grade(spread, LIMITS["spread_ok_pct"], LIMITS["spread_bad_pct"], False)))
+            metrics["imbalance_pct"], metrics["spread_pct"] = round(imb, 1), round(spread, 1)
 
     # ---- warnings and errors ----
     # "Tank Empty" is a normal agri-spray event, not a warning - deliberately
@@ -1186,6 +1220,16 @@ def card_frame(fig, x, y, w, h, c, width, extra=0.0):
             fig.text(x + 0.022, yy, ln, fontsize=8.6, color=INK)
             yy -= 0.0165
     return yy
+
+
+def missing_card(fig, x, y, w, h, title, head, line, width=46):
+    """Placeholder for a check whose data the log does not contain.
+
+    Keeps the page complete instead of leaving a blank hole (e.g. a PX4 ULog
+    with no battery topic, or a bench log with no flight data at all).
+    """
+    c = {"title": title, "status": "warn", "head": head, "lines": [line]}
+    card_frame(fig, x, y, w, h, c, width)
 
 
 def style_ax(ax):
@@ -1501,7 +1545,10 @@ def draw_report(fname, rows, info, series):
     # Compact flight location: place name, coordinates and GPS altitude.
     loc = info.get("location")
     if loc:
-        loc_line = (f"Location: {loc['place'] or 'place name unavailable'}   |   "
+        # Some place names (e.g. in China) contain characters our font cannot
+        # print; keep the ASCII part so the line never shows empty boxes.
+        place = "".join(ch for ch in (loc["place"] or "") if ord(ch) < 128).strip(" ,-")
+        loc_line = (f"Location: {place or 'place name unavailable'}   |   "
                     f"Lat {loc['lat']:.5f}, Lon {loc['lng']:.5f}   |   "
                     f"Alt {loc['alt']:.0f} m")
     else:
@@ -1513,11 +1560,30 @@ def draw_report(fname, rows, info, series):
         card_frame(fig, 0.05, 0.565, 0.90, 0.295, by["Battery"], 98, extra=0.011)
         charge_strip(fig, by["Battery"], info)
         battery_chart(fig, series, info, 0.12, 0.593, 0.80, 0.121)
+    else:
+        missing_card(fig, 0.05, 0.565, 0.90, 0.295, "Battery",
+                     "No battery data in this log",
+                     "This log did not record battery voltage or current, "
+                     "so the battery check could not run.", 98)
     if "Shaking (vibration)" in by:
         vibe_card(fig, by["Shaking (vibration)"], info)
+    else:
+        missing_card(fig, 0.05, 0.285, 0.44, 0.265, "Shaking (vibration)",
+                     "No vibration data in this log",
+                     "This log has no vibration readings, so the shaking check could not run.")
     if "Motors" in by:
         card_frame(fig, 0.51, 0.285, 0.44, 0.265, by["Motors"], 46)
         motor_chart(fig, series, 0.56, 0.325, 0.37, 0.11)
+    else:
+        if str(info.get("firmware", "")).startswith("PX4"):
+            missing_card(fig, 0.51, 0.285, 0.44, 0.265, "Motors",
+                         "Motor check not used for PX4 logs",
+                         "PX4 motor outputs use a different scale, so the "
+                         "ArduPilot motor limit was not applied.")
+        else:
+            missing_card(fig, 0.51, 0.285, 0.44, 0.265, "Motors",
+                         "No motor data in this log",
+                         "This log has no motor outputs recorded, so the motor check could not run.")
     if "GPS" in by:
         card_frame(fig, 0.05, 0.105, 0.44, 0.165, by["GPS"], 46)
         mm = info.get("m", {})
@@ -1530,8 +1596,16 @@ def draw_report(fname, rows, info, series):
             st_ = int(mm["min_sats"])
             mini_bar(fig, 0.075, 0.116, 0.36, "Satellites", st_, 30, st_ >= 10,
                      f"{st_} (need 10+)")
+    else:
+        missing_card(fig, 0.05, 0.105, 0.44, 0.165, "GPS",
+                     "No GPS data in this log",
+                     "This log has no GPS fix, so the GPS check could not run.")
     if "Warnings" in by:
         card_frame(fig, 0.51, 0.105, 0.44, 0.165, by["Warnings"], 46)
+    else:
+        missing_card(fig, 0.51, 0.105, 0.44, 0.165, "Warnings",
+                     "No warning data in this log",
+                     "No warning messages were recorded in this log.")
     fig.add_artist(plt.Line2D([0.06, 0.94], [0.080, 0.080], color=LINE, lw=0.9,
                               transform=fig.transFigure, zorder=-4))
     fig.text(0.06, 0.064, "Green = OK. Amber = check. Red = problem. Voltage dips under load are normal.",
